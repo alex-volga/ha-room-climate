@@ -66,6 +66,20 @@
       }
     }
   },
+  "selector": {
+    "fan_mode": {
+      "options": {
+        "supply_only": "Supply only (fresh air intake)",
+        "reverse": "Reverse (heat recovery cycle)"
+      }
+    },
+    "door_behavior": {
+      "options": {
+        "wider_hysteresis": "Widen AC hysteresis",
+        "pause": "Pause AC"
+      }
+    }
+  },
   "entity": {
     "switch": {
       "active": { "name": "Active" },
