@@ -1,0 +1,12 @@
+{
+  "domain": "room_climate",
+  "name": "Room Climate Controller",
+  "codeowners": ["@alex-volga"],
+  "config_flow": true,
+  "dependencies": [],
+  "documentation": "https://github.com/alex-volga/ha-room-climate",
+  "integration_type": "helper",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/alex-volga/ha-room-climate/issues",
+  "version": "1.0.0"
+}

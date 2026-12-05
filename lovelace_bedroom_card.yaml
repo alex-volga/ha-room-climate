@@ -1,0 +1,47 @@
+type: vertical-stack
+title: Климат Спальни (Авто)
+cards:
+  # 1. Включение/выключение, ночной режим, статус и люди
+  - type: horizontal-stack
+    cards:
+      - type: tile
+        entity: switch.spalnia_climate_active
+        name: Автоклимат
+        icon: mdi:thermostat-auto
+      - type: tile
+        entity: switch.spalnia_climate_night_mode
+        name: Ночной лимит
+        icon: mdi:weather-night
+      - type: tile
+        entity: sensor.spalnia_climate_status
+        name: Статус
+        state_content:
+          - state
+          - reason
+
+  # 2. Основной термостат (управление целевой температурой и режимом)
+  - type: thermostat
+    entity: climate.spalnia_climate
+    name: Спальня
+
+  # 3. Отдельные кнопки Прохладнее / Теплее (шаг 0.5°C) и кол-во людей
+  - type: horizontal-stack
+    cards:
+      - type: button
+        entity: button.spalnia_climate_cooler
+        name: Прохладнее (-0.5°)
+        icon: mdi:snowflake-thermometer
+        tap_action:
+          action: toggle
+      - type: button
+        entity: button.spalnia_climate_warmer
+        name: Теплее (+0.5°)
+        icon: mdi:sun-thermometer
+        tap_action:
+          action: toggle
+      - type: tile
+        entity: number.spalnia_climate_occupants
+        name: Людей
+        features:
+          - type: numeric-input
+            style: buttons

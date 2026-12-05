@@ -1,0 +1,85 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Select Room",
+        "description": "Choose a Home Assistant Area to filter room sensors and devices.",
+        "data": {
+          "area_id": "Room (Area)"
+        }
+      },
+      "devices": {
+        "title": "Room & Outdoor Devices",
+        "description": "Room entities are filtered by the selected Area.",
+        "data": {
+          "room_name": "Room name",
+          "temp_sensor": "Room temperature sensor",
+          "humidity_sensor": "Room humidity sensor",
+          "ac_entity": "Air conditioner (climate)",
+          "fan_entity": "Recuperator (fan)",
+          "window_sensor": "Window contact sensor",
+          "door_sensor": "Door contact sensor (optional)",
+          "co2_sensor": "CO2 sensor (optional)",
+          "outdoor_temp_sensor": "Outdoor temperature sensor",
+          "outdoor_humidity_sensor": "Outdoor humidity sensor"
+        }
+      },
+      "physics": {
+        "title": "Ventilation & Comfort",
+        "description": "Configure room volume, recuperator airflow, and target temperature.",
+        "data": {
+          "room_volume": "Room volume (m³)",
+          "fan_max_flow": "Recuperator max airflow (m³/h)",
+          "fan_mode": "Recuperator mode",
+          "occupants": "Default occupants",
+          "target_temp": "Initial target temperature (°C)",
+          "temp_step": "Cooler/Warmer button step (°C)",
+          "night_max_fan_pct": "Night max recuperator speed (%)"
+        }
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Room Climate Options",
+        "data": {
+          "door_sensor": "Door contact sensor",
+          "co2_sensor": "CO2 sensor",
+          "room_volume": "Room volume (m³)",
+          "fan_max_flow": "Recuperator max airflow (m³/h)",
+          "fan_mode": "Recuperator mode",
+          "temp_step": "Cooler/Warmer button step (°C)",
+          "deadband": "Heat/Cool deadband (°C)",
+          "hysteresis": "Hysteresis (°C)",
+          "window_open_delay": "Window open delay (s)",
+          "window_close_delay": "Window close delay (s)",
+          "door_behavior": "When door is open",
+          "max_outdoor_humidity": "Max outdoor humidity for free-cooling (%)",
+          "night_start": "Night mode start (HH:MM)",
+          "night_end": "Night mode end (HH:MM)",
+          "night_max_fan_pct": "Night max recuperator speed (%)",
+          "night_ac_fan_mode": "Night AC fan mode",
+          "day_ac_fan_mode": "Day AC fan mode",
+          "manual_override_pauses": "Pause automation on manual device change"
+        }
+      }
+    }
+  },
+  "entity": {
+    "switch": {
+      "active": { "name": "Active" },
+      "night_mode": { "name": "Night mode" }
+    },
+    "button": {
+      "cooler": { "name": "Cooler" },
+      "warmer": { "name": "Warmer" }
+    },
+    "number": {
+      "occupants": { "name": "Occupants" }
+    },
+    "sensor": {
+      "status": { "name": "Status" }
+    }
+  }
+}
