@@ -132,6 +132,33 @@ def _sensor_sel(
     return selector.EntitySelector(selector.EntitySelectorConfig(**cfg))
 
 
+def _select_sel(options: list[str], translation_key: str) -> selector.SelectSelector:
+    return selector.SelectSelector(
+        selector.SelectSelectorConfig(
+            options=options,
+            translation_key=translation_key,
+            mode=selector.SelectSelectorMode.LIST,
+        )
+    )
+
+
+def _number_box(
+    min_val: float,
+    max_val: float,
+    step: float = 1,
+    unit: str | None = None,
+) -> selector.NumberSelector:
+    cfg: dict[str, Any] = {
+        "min": min_val,
+        "max": max_val,
+        "step": step,
+        "mode": selector.NumberSelectorMode.BOX,
+    }
+    if unit:
+        cfg["unit_of_measurement"] = unit
+    return selector.NumberSelector(selector.NumberSelectorConfig(**cfg))
+
+
 class RoomClimateConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Room Climate Controller."""
 
@@ -200,18 +227,16 @@ class RoomClimateConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         schema = vol.Schema(
             {
-                vol.Required(CONF_ROOM_VOLUME, default=DEFAULT_ROOM_VOLUME): vol.Coerce(float),
-                vol.Required(CONF_FAN_MAX_FLOW, default=DEFAULT_FAN_MAX_FLOW): vol.Coerce(float),
-                vol.Required(CONF_FAN_MODE, default=DEFAULT_FAN_MODE): vol.In(
-                    [FAN_MODE_SUPPLY, FAN_MODE_REVERSE]
+                vol.Required(CONF_ROOM_VOLUME, default=DEFAULT_ROOM_VOLUME): _number_box(5, 500, 1, "m³"),
+                vol.Required(CONF_FAN_MAX_FLOW, default=DEFAULT_FAN_MAX_FLOW): _number_box(5, 500, 1, "m³/h"),
+                vol.Required(CONF_FAN_MODE, default=DEFAULT_FAN_MODE): _select_sel(
+                    [FAN_MODE_SUPPLY, FAN_MODE_REVERSE], "fan_mode"
                 ),
-                vol.Required(CONF_OCCUPANTS, default=DEFAULT_OCCUPANTS): vol.All(
-                    vol.Coerce(int), vol.Range(min=0, max=10)
-                ),
-                vol.Required(CONF_TARGET_TEMP, default=DEFAULT_TARGET_TEMP): vol.Coerce(float),
-                vol.Required(CONF_TEMP_STEP, default=DEFAULT_TEMP_STEP): vol.Coerce(float),
-                vol.Required(CONF_NIGHT_MAX_FAN_PCT, default=DEFAULT_NIGHT_MAX_FAN_PCT): vol.All(
-                    vol.Coerce(int), vol.Range(min=10, max=100)
+                vol.Required(CONF_OCCUPANTS, default=DEFAULT_OCCUPANTS): _number_box(0, 10, 1),
+                vol.Required(CONF_TARGET_TEMP, default=DEFAULT_TARGET_TEMP): _number_box(15.0, 30.0, 0.5, "°C"),
+                vol.Required(CONF_TEMP_STEP, default=DEFAULT_TEMP_STEP): _number_box(0.1, 2.0, 0.1, "°C"),
+                vol.Required(CONF_NIGHT_MAX_FAN_PCT, default=DEFAULT_NIGHT_MAX_FAN_PCT): _number_box(
+                    10, 100, 5, "%"
                 ),
             }
         )
@@ -252,38 +277,38 @@ class RoomClimateOptionsFlow(config_entries.OptionsFlow):
                 ): _sensor_sel("carbon_dioxide", room_co2_ents),
                 vol.Required(
                     CONF_ROOM_VOLUME, default=self._val(CONF_ROOM_VOLUME, DEFAULT_ROOM_VOLUME)
-                ): vol.Coerce(float),
+                ): _number_box(5, 500, 1, "m³"),
                 vol.Required(
                     CONF_FAN_MAX_FLOW, default=self._val(CONF_FAN_MAX_FLOW, DEFAULT_FAN_MAX_FLOW)
-                ): vol.Coerce(float),
+                ): _number_box(5, 500, 1, "m³/h"),
                 vol.Required(
                     CONF_FAN_MODE, default=self._val(CONF_FAN_MODE, DEFAULT_FAN_MODE)
-                ): vol.In([FAN_MODE_SUPPLY, FAN_MODE_REVERSE]),
+                ): _select_sel([FAN_MODE_SUPPLY, FAN_MODE_REVERSE], "fan_mode"),
                 vol.Required(
                     CONF_TEMP_STEP, default=self._val(CONF_TEMP_STEP, DEFAULT_TEMP_STEP)
-                ): vol.Coerce(float),
+                ): _number_box(0.1, 2.0, 0.1, "°C"),
                 vol.Required(
                     CONF_DEADBAND, default=self._val(CONF_DEADBAND, DEFAULT_DEADBAND)
-                ): vol.Coerce(float),
+                ): _number_box(0.1, 3.0, 0.1, "°C"),
                 vol.Required(
                     CONF_HYSTERESIS, default=self._val(CONF_HYSTERESIS, DEFAULT_HYSTERESIS)
-                ): vol.Coerce(float),
+                ): _number_box(0.1, 2.0, 0.1, "°C"),
                 vol.Required(
                     CONF_WINDOW_OPEN_DELAY,
                     default=self._val(CONF_WINDOW_OPEN_DELAY, DEFAULT_WINDOW_OPEN_DELAY),
-                ): vol.Coerce(int),
+                ): _number_box(0, 600, 5, "s"),
                 vol.Required(
                     CONF_WINDOW_CLOSE_DELAY,
                     default=self._val(CONF_WINDOW_CLOSE_DELAY, DEFAULT_WINDOW_CLOSE_DELAY),
-                ): vol.Coerce(int),
+                ): _number_box(0, 600, 5, "s"),
                 vol.Required(
                     CONF_DOOR_BEHAVIOR,
                     default=self._val(CONF_DOOR_BEHAVIOR, DEFAULT_DOOR_BEHAVIOR),
-                ): vol.In([DOOR_BEHAVIOR_WIDER, DOOR_BEHAVIOR_PAUSE]),
+                ): _select_sel([DOOR_BEHAVIOR_WIDER, DOOR_BEHAVIOR_PAUSE], "door_behavior"),
                 vol.Required(
                     CONF_MAX_OUTDOOR_HUMIDITY,
                     default=self._val(CONF_MAX_OUTDOOR_HUMIDITY, DEFAULT_MAX_OUTDOOR_HUMIDITY),
-                ): vol.Coerce(float),
+                ): _number_box(30, 100, 1, "%"),
                 vol.Required(
                     CONF_NIGHT_START, default=self._val(CONF_NIGHT_START, DEFAULT_NIGHT_START)
                 ): str,
@@ -293,7 +318,7 @@ class RoomClimateOptionsFlow(config_entries.OptionsFlow):
                 vol.Required(
                     CONF_NIGHT_MAX_FAN_PCT,
                     default=self._val(CONF_NIGHT_MAX_FAN_PCT, DEFAULT_NIGHT_MAX_FAN_PCT),
-                ): vol.All(vol.Coerce(int), vol.Range(min=10, max=100)),
+                ): _number_box(10, 100, 5, "%"),
                 vol.Required(
                     CONF_NIGHT_AC_FAN_MODE,
                     default=self._val(CONF_NIGHT_AC_FAN_MODE, DEFAULT_NIGHT_AC_FAN_MODE),
