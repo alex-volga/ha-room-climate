@@ -21,7 +21,8 @@
           "door_sensor": "Door contact sensor (optional)",
           "co2_sensor": "CO2 sensor (optional)",
           "outdoor_temp_sensor": "Outdoor temperature sensor",
-          "outdoor_humidity_sensor": "Outdoor humidity sensor"
+          "outdoor_humidity_sensor": "Outdoor humidity sensor",
+          "power_sensor": "Grid power sensor (optional, e.g. binary_sensor.grid_power_status)"
         }
       },
       "physics": {
@@ -46,6 +47,8 @@
         "data": {
           "door_sensor": "Door contact sensor",
           "co2_sensor": "CO2 sensor",
+          "power_sensor": "Grid power sensor",
+          "power_restore_delay": "Power restore stabilization delay (s)",
           "room_volume": "Room volume (m³)",
           "fan_max_flow": "Recuperator max airflow (m³/h)",
           "fan_mode": "Recuperator mode",

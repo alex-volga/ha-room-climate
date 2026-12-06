@@ -5,6 +5,13 @@ All notable changes to **Room Climate Controller** will be documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-06
+
+### Added
+- Optional grid power sensor (`power_sensor`, e.g. `binary_sensor.grid_power_status`) and configurable `power_restore_delay` (default `120s` / 2 minutes) for UPS-backed Home Assistant servers.
+- Automatic `paused_power` state during outages/flickers without triggering false manual overrides.
+- Forced device resync (`needs_device_resync`) after power is stable for 2 minutes or when AC/recuperator recovers from `unavailable`, restoring target mode, setpoint, and fan speed automatically.
+
 ## [1.0.2] - 2026-12-05
 
 ### Changed

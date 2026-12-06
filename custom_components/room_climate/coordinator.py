@@ -34,6 +34,8 @@ from .const import (
     CONF_OCCUPANTS,
     CONF_OUTDOOR_HUMIDITY_SENSOR,
     CONF_OUTDOOR_TEMP_SENSOR,
+    CONF_POWER_RESTORE_DELAY,
+    CONF_POWER_SENSOR,
     CONF_ROOM_NAME,
     CONF_ROOM_VOLUME,
     CONF_TARGET_TEMP,
@@ -55,6 +57,7 @@ from .const import (
     DEFAULT_NIGHT_MAX_FAN_PCT,
     DEFAULT_NIGHT_START,
     DEFAULT_OCCUPANTS,
+    DEFAULT_POWER_RESTORE_DELAY,
     DEFAULT_ROOM_VOLUME,
     DEFAULT_TARGET_TEMP,
     DEFAULT_TEMP_STEP,
@@ -109,6 +112,7 @@ class RoomClimateCoordinator(DataUpdateCoordinator[ControlDecision]):
         self.occupants: int = int(self._cfg(CONF_OCCUPANTS, DEFAULT_OCCUPANTS))
         self.night_mode_override: bool | None = None
         self.manual_override: bool = False
+        self._devices_were_unavailable: bool = False
 
         self._unsub_listeners: list[Any] = []
 
@@ -122,7 +126,11 @@ class RoomClimateCoordinator(DataUpdateCoordinator[ControlDecision]):
         # React quickly to window/door state changes
         watched = [
             e
-            for e in (self._cfg(CONF_WINDOW_SENSOR), self._cfg(CONF_DOOR_SENSOR))
+            for e in (
+                self._cfg(CONF_WINDOW_SENSOR),
+                self._cfg(CONF_DOOR_SENSOR),
+                self._cfg(CONF_POWER_SENSOR),
+            )
             if e
         ]
         if watched:
@@ -195,23 +203,47 @@ class RoomClimateCoordinator(DataUpdateCoordinator[ControlDecision]):
             night_max_fan_pct=int(self._cfg(CONF_NIGHT_MAX_FAN_PCT, DEFAULT_NIGHT_MAX_FAN_PCT)),
             night_ac_fan_mode=str(self._cfg(CONF_NIGHT_AC_FAN_MODE, DEFAULT_NIGHT_AC_FAN_MODE)),
             day_ac_fan_mode=str(self._cfg(CONF_DAY_AC_FAN_MODE, DEFAULT_DAY_AC_FAN_MODE)),
+            power_restore_delay=int(
+                self._cfg(CONF_POWER_RESTORE_DELAY, DEFAULT_POWER_RESTORE_DELAY)
+            ),
         )
 
+    def _is_power_available(self) -> bool:
+        power_entity = self._cfg(CONF_POWER_SENSOR)
+        if not power_entity:
+            return True
+        state = self.hass.states.get(power_entity)
+        if state is None:
+            return True
+        return state.state == STATE_ON
+
     def _check_manual_override(self) -> bool:
+        if not self._is_power_available() or self.engine_state.power_paused:
+            return False
         if not self._cfg(CONF_MANUAL_OVERRIDE_PAUSES, DEFAULT_MANUAL_OVERRIDE_PAUSES):
             return False
         if not self.active or self.hvac_mode == MODE_OFF:
             return False
-        if self.engine_state.last_ac_mode is None:
+        if self.engine_state.last_ac_mode is None or self.engine_state.needs_device_resync:
             return False
 
         ac_state = self.hass.states.get(self._cfg(CONF_AC_ENTITY))
-        if ac_state and ac_state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
-            if ac_state.state != self.engine_state.last_ac_mode:
-                return True
-
         fan_state = self.hass.states.get(self._cfg(CONF_FAN_ENTITY))
-        if fan_state and fan_state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+        if (ac_state and ac_state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN)) or (
+            fan_state and fan_state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN)
+        ):
+            self._devices_were_unavailable = True
+            return False
+
+        if self._devices_were_unavailable:
+            self._devices_were_unavailable = False
+            self.engine_state.needs_device_resync = True
+            return False
+
+        if ac_state and ac_state.state != self.engine_state.last_ac_mode:
+            return True
+
+        if fan_state:
             cur_pct = int(fan_state.attributes.get("percentage") or 0)
             if (
                 self.engine_state.last_fan_pct is not None
@@ -224,7 +256,9 @@ class RoomClimateCoordinator(DataUpdateCoordinator[ControlDecision]):
         ac_entity = self._cfg(CONF_AC_ENTITY)
         fan_entity = self._cfg(CONF_FAN_ENTITY)
 
-        # Apply AC commands only on change
+        force_resync = self.engine_state.needs_device_resync
+
+        # Apply AC commands on change or forced power-recovery resync
         ac_state = self.hass.states.get(ac_entity) if ac_entity else None
         if ac_entity and ac_state and ac_state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
             cur_mode = ac_state.state
@@ -232,7 +266,7 @@ class RoomClimateCoordinator(DataUpdateCoordinator[ControlDecision]):
             cur_fan = ac_state.attributes.get("fan_mode")
             supported_fans = ac_state.attributes.get("fan_modes") or []
 
-            if cur_mode != decision.ac_hvac_mode:
+            if force_resync or cur_mode != decision.ac_hvac_mode:
                 await self.hass.services.async_call(
                     "climate",
                     "set_hvac_mode",
@@ -243,7 +277,7 @@ class RoomClimateCoordinator(DataUpdateCoordinator[ControlDecision]):
             if (
                 decision.ac_hvac_mode in (MODE_COOL, MODE_HEAT)
                 and decision.ac_target_temp is not None
-                and cur_temp != decision.ac_target_temp
+                and (force_resync or cur_temp != decision.ac_target_temp)
             ):
                 await self.hass.services.async_call(
                     "climate",
@@ -256,7 +290,7 @@ class RoomClimateCoordinator(DataUpdateCoordinator[ControlDecision]):
                 decision.ac_fan_mode
                 and decision.ac_hvac_mode != MODE_OFF
                 and decision.ac_fan_mode in supported_fans
-                and cur_fan != decision.ac_fan_mode
+                and (force_resync or cur_fan != decision.ac_fan_mode)
             ):
                 await self.hass.services.async_call(
                     "climate",
@@ -265,25 +299,28 @@ class RoomClimateCoordinator(DataUpdateCoordinator[ControlDecision]):
                     blocking=True,
                 )
 
-        # Apply recuperator fan commands only on change
+        # Apply recuperator fan commands on change or forced power-recovery resync
         fan_state = self.hass.states.get(fan_entity) if fan_entity else None
         if fan_entity and fan_state and fan_state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
             cur_pct = int(fan_state.attributes.get("percentage") or 0)
             if decision.fan_percentage <= 0:
-                if fan_state.state == STATE_ON:
+                if force_resync or fan_state.state == STATE_ON:
                     await self.hass.services.async_call(
                         "fan",
                         "turn_off",
                         {"entity_id": fan_entity},
                         blocking=True,
                     )
-            elif abs(cur_pct - decision.fan_percentage) >= 5 or fan_state.state != STATE_ON:
+            elif force_resync or abs(cur_pct - decision.fan_percentage) >= 5 or fan_state.state != STATE_ON:
                 await self.hass.services.async_call(
                     "fan",
                     "set_percentage",
                     {"entity_id": fan_entity, "percentage": decision.fan_percentage},
                     blocking=True,
                 )
+
+        if force_resync and decision.status != "paused_power":
+            self.engine_state.needs_device_resync = False
 
         self.engine_state.last_ac_mode = decision.ac_hvac_mode
         self.engine_state.last_ac_temp = decision.ac_target_temp
@@ -341,6 +378,7 @@ class RoomClimateCoordinator(DataUpdateCoordinator[ControlDecision]):
             hvac_mode=effective_mode,
             night_mode=self.is_night_mode,
             now_ts=time.monotonic(),
+            power_available=self._is_power_available(),
             ac_min_temp=ac_min,
             ac_max_temp=ac_max,
             ac_temp_step=ac_step,

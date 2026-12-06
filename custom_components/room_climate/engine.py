@@ -16,6 +16,7 @@ from .const import (
     DEFAULT_MAX_OUTDOOR_HUMIDITY,
     DEFAULT_NIGHT_AC_FAN_MODE,
     DEFAULT_NIGHT_MAX_FAN_PCT,
+    DEFAULT_POWER_RESTORE_DELAY,
     DEFAULT_ROOM_VOLUME,
     DEFAULT_WINDOW_CLOSE_DELAY,
     DEFAULT_WINDOW_OPEN_DELAY,
@@ -34,6 +35,7 @@ from .const import (
     STATUS_IDLE,
     STATUS_OFF,
     STATUS_PAUSED_DOOR,
+    STATUS_PAUSED_POWER,
     STATUS_PAUSED_WINDOW,
 )
 
@@ -64,6 +66,7 @@ class ClimateConfig:
     night_max_fan_pct: int = DEFAULT_NIGHT_MAX_FAN_PCT
     night_ac_fan_mode: str = DEFAULT_NIGHT_AC_FAN_MODE
     day_ac_fan_mode: str = DEFAULT_DAY_AC_FAN_MODE
+    power_restore_delay: int = DEFAULT_POWER_RESTORE_DELAY
 
 
 @dataclass(slots=True)
@@ -82,6 +85,7 @@ class ClimateInput:
     hvac_mode: str
     night_mode: bool
     now_ts: float
+    power_available: bool = True
     ac_min_temp: float = 16.0
     ac_max_temp: float = 30.0
     ac_temp_step: float = 1.0
@@ -97,6 +101,9 @@ class ControllerState:
     window_opened_at: float | None = None
     window_closed_at: float | None = None
     window_paused: bool = False
+    power_restored_at: float | None = None
+    power_paused: bool = False
+    needs_device_resync: bool = False
     last_tick_ts: float | None = None
     last_ac_mode: str | None = None
     last_ac_temp: float | None = None
@@ -121,6 +128,30 @@ class ControlDecision:
 
 class RoomClimateEngine:
     """Stateless-logic evaluator operating on ControllerState."""
+
+    @staticmethod
+    def _update_power_pause(
+        cfg: ClimateConfig,
+        inp: ClimateInput,
+        state: ControllerState,
+    ) -> bool:
+        """Pause during power outage and wait for stable power before resuming."""
+        if not inp.power_available:
+            state.power_paused = True
+            state.power_restored_at = None
+            state.needs_device_resync = True
+            return True
+
+        if state.power_paused:
+            if state.power_restored_at is None:
+                state.power_restored_at = inp.now_ts
+            if inp.now_ts - state.power_restored_at >= cfg.power_restore_delay:
+                state.power_paused = False
+                state.power_restored_at = None
+                state.needs_device_resync = True
+                return False
+            return True
+        return False
 
     @staticmethod
     def _update_window_pause(
@@ -248,6 +279,8 @@ class RoomClimateEngine:
         if inp.hvac_mode == MODE_OFF:
             state.integral_offset = 0.0
             state.active_thermal_mode = None
+            state.power_paused = False
+            state.power_restored_at = None
             return ControlDecision(
                 status=STATUS_OFF,
                 ac_hvac_mode=MODE_OFF,
@@ -259,6 +292,21 @@ class RoomClimateEngine:
                 free_cooling_available=False,
                 error_c=None,
                 reason="Mode is turned off",
+            )
+
+        if self._update_power_pause(cfg, inp, state):
+            state.active_thermal_mode = None
+            return ControlDecision(
+                status=STATUS_PAUSED_POWER,
+                ac_hvac_mode=MODE_OFF,
+                ac_target_temp=None,
+                ac_fan_mode=None,
+                fan_percentage=0,
+                required_flow_m3h=0.0,
+                min_fan_pct=0,
+                free_cooling_available=False,
+                error_c=None if inp.room_temp is None else round(inp.room_temp - inp.target_temp, 2),
+                reason="Waiting for stable grid power",
             )
 
         if self._update_window_pause(cfg, inp, state):

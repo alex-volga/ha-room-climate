@@ -23,6 +23,7 @@ CONF_FAN_ENTITY = "fan_entity"
 CONF_WINDOW_SENSOR = "window_sensor"
 CONF_DOOR_SENSOR = "door_sensor"
 CONF_CO2_SENSOR = "co2_sensor"
+CONF_POWER_SENSOR = "power_sensor"
 
 # Room & equipment physics
 CONF_ROOM_VOLUME = "room_volume"
@@ -47,6 +48,7 @@ CONF_NIGHT_END = "night_end"
 CONF_NIGHT_MAX_FAN_PCT = "night_max_fan_pct"
 CONF_NIGHT_AC_FAN_MODE = "night_ac_fan_mode"
 CONF_DAY_AC_FAN_MODE = "day_ac_fan_mode"
+CONF_POWER_RESTORE_DELAY = "power_restore_delay"
 CONF_MANUAL_OVERRIDE_PAUSES = "manual_override_pauses"
 
 DOOR_BEHAVIOR_WIDER = "wider_hysteresis"
@@ -70,6 +72,7 @@ DEFAULT_NIGHT_END = "07:00"
 DEFAULT_NIGHT_MAX_FAN_PCT = 40
 DEFAULT_NIGHT_AC_FAN_MODE = "quiet"
 DEFAULT_DAY_AC_FAN_MODE = "auto"
+DEFAULT_POWER_RESTORE_DELAY = 120
 DEFAULT_MANUAL_OVERRIDE_PAUSES = True
 
 # Ventilation constants
@@ -93,6 +96,7 @@ STATUS_AC_COOLING = "ac_cooling"
 STATUS_AC_HEATING = "ac_heating"
 STATUS_PAUSED_WINDOW = "paused_window"
 STATUS_PAUSED_DOOR = "paused_door"
+STATUS_PAUSED_POWER = "paused_power"
 STATUS_MANUAL_OVERRIDE = "manual_override"
 
 UPDATE_INTERVAL_SECONDS = 60

@@ -35,6 +35,8 @@ from .const import (
     CONF_OCCUPANTS,
     CONF_OUTDOOR_HUMIDITY_SENSOR,
     CONF_OUTDOOR_TEMP_SENSOR,
+    CONF_POWER_RESTORE_DELAY,
+    CONF_POWER_SENSOR,
     CONF_ROOM_NAME,
     CONF_ROOM_VOLUME,
     CONF_TARGET_TEMP,
@@ -56,6 +58,7 @@ from .const import (
     DEFAULT_NIGHT_MAX_FAN_PCT,
     DEFAULT_NIGHT_START,
     DEFAULT_OCCUPANTS,
+    DEFAULT_POWER_RESTORE_DELAY,
     DEFAULT_ROOM_VOLUME,
     DEFAULT_TARGET_TEMP,
     DEFAULT_TEMP_STEP,
@@ -212,6 +215,7 @@ class RoomClimateConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 vol.Optional(CONF_CO2_SENSOR): _sensor_sel("carbon_dioxide", room_co2_ents),
                 vol.Required(CONF_OUTDOOR_TEMP_SENSOR): _sensor_sel("temperature"),
                 vol.Optional(CONF_OUTDOOR_HUMIDITY_SENSOR): _sensor_sel("humidity"),
+                vol.Optional(CONF_POWER_SENSOR): _entity_sel("binary_sensor"),
             }
         )
         return self.async_show_form(step_id="devices", data_schema=schema)
@@ -275,6 +279,14 @@ class RoomClimateOptionsFlow(config_entries.OptionsFlow):
                     CONF_CO2_SENSOR,
                     description={"suggested_value": self._val(CONF_CO2_SENSOR, None)},
                 ): _sensor_sel("carbon_dioxide", room_co2_ents),
+                vol.Optional(
+                    CONF_POWER_SENSOR,
+                    description={"suggested_value": self._val(CONF_POWER_SENSOR, None)},
+                ): _entity_sel("binary_sensor"),
+                vol.Required(
+                    CONF_POWER_RESTORE_DELAY,
+                    default=self._val(CONF_POWER_RESTORE_DELAY, DEFAULT_POWER_RESTORE_DELAY),
+                ): _number_box(0, 600, 10, "s"),
                 vol.Required(
                     CONF_ROOM_VOLUME, default=self._val(CONF_ROOM_VOLUME, DEFAULT_ROOM_VOLUME)
                 ): _number_box(5, 500, 1, "m³"),

@@ -149,6 +149,44 @@ class TestRoomClimateEngine(unittest.TestCase):
         self.assertEqual(dec.status, "idle")
         self.assertEqual(dec.fan_percentage, 0)
 
+    def test_power_outage_and_2min_recovery_resync(self) -> None:
+        state = ControllerState()
+        # t=1000: power goes out -> paused_power
+        d1 = self.engine.evaluate(
+            self.cfg,
+            self._make_input(room_temp=24.0, power_available=False, now_ts=1000.0),
+            state,
+        )
+        self.assertEqual(d1.status, "paused_power")
+        self.assertTrue(state.power_paused)
+        self.assertTrue(state.needs_device_resync)
+
+        # t=1050: power returns, but only 0s elapsed since restore -> still paused
+        d2 = self.engine.evaluate(
+            self.cfg,
+            self._make_input(room_temp=24.0, power_available=True, now_ts=1050.0),
+            state,
+        )
+        self.assertEqual(d2.status, "paused_power")
+
+        # t=1110: 60s elapsed (< 120s) -> still waiting
+        d3 = self.engine.evaluate(
+            self.cfg,
+            self._make_input(room_temp=24.0, power_available=True, now_ts=1110.0),
+            state,
+        )
+        self.assertEqual(d3.status, "paused_power")
+
+        # t=1175: 125s elapsed (>= 120s) -> resumed and resync requested
+        d4 = self.engine.evaluate(
+            self.cfg,
+            self._make_input(room_temp=24.0, power_available=True, now_ts=1175.0),
+            state,
+        )
+        self.assertEqual(d4.status, "ac_cooling")
+        self.assertFalse(state.power_paused)
+        self.assertTrue(state.needs_device_resync)
+
 
 if __name__ == "__main__":
     unittest.main()
