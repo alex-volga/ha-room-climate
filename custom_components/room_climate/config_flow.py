@@ -269,6 +269,29 @@ class RoomClimateOptionsFlow(config_entries.OptionsFlow):
         room_bin_ents = _filtered_entities(self.hass, area_ents, "binary_sensor")
         room_co2_ents = _filtered_entities(self.hass, area_ents, "sensor", "carbon_dioxide")
 
+        ac_entity = self._val(CONF_AC_ENTITY, None)
+        ac_state = self.hass.states.get(ac_entity) if ac_entity else None
+        raw_fan_modes = (
+            ac_state.attributes.get("fan_modes")
+            if ac_state and ac_state.attributes.get("fan_modes")
+            else ["auto", "quiet", "low", "medium", "high"]
+        )
+        ac_fan_options = [str(m) for m in raw_fan_modes]
+        for cur in (
+            self._val(CONF_NIGHT_AC_FAN_MODE, DEFAULT_NIGHT_AC_FAN_MODE),
+            self._val(CONF_DAY_AC_FAN_MODE, DEFAULT_DAY_AC_FAN_MODE),
+        ):
+            if cur and str(cur) not in ac_fan_options:
+                ac_fan_options.append(str(cur))
+
+        ac_fan_sel = selector.SelectSelector(
+            selector.SelectSelectorConfig(
+                options=ac_fan_options,
+                mode=selector.SelectSelectorMode.DROPDOWN,
+                custom_value=True,
+            )
+        )
+
         schema = vol.Schema(
             {
                 vol.Optional(
@@ -334,11 +357,11 @@ class RoomClimateOptionsFlow(config_entries.OptionsFlow):
                 vol.Required(
                     CONF_NIGHT_AC_FAN_MODE,
                     default=self._val(CONF_NIGHT_AC_FAN_MODE, DEFAULT_NIGHT_AC_FAN_MODE),
-                ): str,
+                ): ac_fan_sel,
                 vol.Required(
                     CONF_DAY_AC_FAN_MODE,
                     default=self._val(CONF_DAY_AC_FAN_MODE, DEFAULT_DAY_AC_FAN_MODE),
-                ): str,
+                ): ac_fan_sel,
                 vol.Required(
                     CONF_MANUAL_OVERRIDE_PAUSES,
                     default=self._val(CONF_MANUAL_OVERRIDE_PAUSES, DEFAULT_MANUAL_OVERRIDE_PAUSES),
