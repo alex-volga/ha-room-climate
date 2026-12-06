@@ -64,6 +64,8 @@ from .const import (
     DEFAULT_WINDOW_CLOSE_DELAY,
     DEFAULT_WINDOW_OPEN_DELAY,
     DOMAIN,
+    FAN_MODE_REVERSE,
+    FAN_MODE_SUPPLY,
     MODE_COOL,
     MODE_HEAT,
     MODE_HEAT_COOL,
@@ -311,13 +313,36 @@ class RoomClimateCoordinator(DataUpdateCoordinator[ControlDecision]):
                         {"entity_id": fan_entity},
                         blocking=True,
                     )
-            elif force_resync or abs(cur_pct - decision.fan_percentage) >= 5 or fan_state.state != STATE_ON:
-                await self.hass.services.async_call(
-                    "fan",
-                    "set_percentage",
-                    {"entity_id": fan_entity, "percentage": decision.fan_percentage},
-                    blocking=True,
+            else:
+                if (
+                    force_resync
+                    or abs(cur_pct - decision.fan_percentage) >= 5
+                    or fan_state.state != STATE_ON
+                ):
+                    await self.hass.services.async_call(
+                        "fan",
+                        "set_percentage",
+                        {"entity_id": fan_entity, "percentage": decision.fan_percentage},
+                        blocking=True,
+                    )
+
+                # Enforce configured recuperator mode (e.g., Ventoxx "intake" vs "recuperation")
+                supported_presets = fan_state.attributes.get("preset_modes") or []
+                cur_preset = fan_state.attributes.get("preset_mode")
+                configured_mode = str(self._cfg(CONF_FAN_MODE, DEFAULT_FAN_MODE))
+                candidates = (
+                    ("intake", "supply", "supply_only")
+                    if configured_mode == FAN_MODE_SUPPLY
+                    else ("recuperation", "reverse", "heat_recovery")
                 )
+                desired_preset = next((p for p in candidates if p in supported_presets), None)
+                if desired_preset and (force_resync or cur_preset != desired_preset):
+                    await self.hass.services.async_call(
+                        "fan",
+                        "set_preset_mode",
+                        {"entity_id": fan_entity, "preset_mode": desired_preset},
+                        blocking=True,
+                    )
 
         if force_resync and decision.status != "paused_power":
             self.engine_state.needs_device_resync = False

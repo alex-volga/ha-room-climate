@@ -5,6 +5,11 @@ All notable changes to **Room Climate Controller** will be documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.2] - 2026-12-06
+
+### Fixed
+- Explicitly enforce the configured recuperator mode (`supply_only` -> `intake` / `supply`, `reverse` -> `recuperation` / `reverse`) via `fan.set_preset_mode` when turning on or updating the recuperator (fixes Ventoxx defaulting to `recuperation` when `supply_only` is selected).
+
 ## [1.1.1] - 2026-12-06
 
 ### Changed
