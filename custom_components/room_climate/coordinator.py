@@ -115,6 +115,8 @@ class RoomClimateCoordinator(DataUpdateCoordinator[ControlDecision]):
         self.night_mode_override: bool | None = None
         self.manual_override: bool = False
         self._devices_were_unavailable: bool = False
+        self._applying_commands: bool = False
+        self._last_command_ts: float = 0.0
 
         self._unsub_listeners: list[Any] = []
 
@@ -125,7 +127,7 @@ class RoomClimateCoordinator(DataUpdateCoordinator[ControlDecision]):
             update_interval=timedelta(seconds=UPDATE_INTERVAL_SECONDS),
         )
 
-        # React quickly to window/door state changes
+        # React quickly to window/door/power state changes
         watched = [
             e
             for e in (
@@ -138,6 +140,20 @@ class RoomClimateCoordinator(DataUpdateCoordinator[ControlDecision]):
         if watched:
             self._unsub_listeners.append(
                 async_track_state_change_event(hass, watched, self._on_contact_change)
+            )
+
+        # Watch dependent AC and recuperator entities for manual intervention
+        controlled = [
+            e
+            for e in (
+                self._cfg(CONF_AC_ENTITY),
+                self._cfg(CONF_FAN_ENTITY),
+            )
+            if e
+        ]
+        if controlled:
+            self._unsub_listeners.append(
+                async_track_state_change_event(hass, controlled, self._on_device_change)
             )
 
     def _cfg(self, key: str, default: Any = None) -> Any:
@@ -155,6 +171,58 @@ class RoomClimateCoordinator(DataUpdateCoordinator[ControlDecision]):
     @callback
     def _on_contact_change(self, _event: Event) -> None:
         self.hass.async_create_task(self.async_request_refresh())
+
+    @callback
+    def _on_device_change(self, event: Event) -> None:
+        """Detect manual changes on AC or recuperator and turn off smart climate."""
+        if not self.active or self._applying_commands:
+            return
+        if time.monotonic() - self._last_command_ts < 5.0:
+            return
+
+        new_state = event.data.get("new_state")
+        old_state = event.data.get("old_state")
+        if new_state is None or new_state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            self._devices_were_unavailable = True
+            return
+        if old_state is None or old_state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            # Device recovered from unavailable -> resync on next refresh instead of turning off
+            self._devices_were_unavailable = False
+            self.engine_state.needs_device_resync = True
+            self.hass.async_create_task(self.async_request_refresh())
+            return
+
+        if self._check_manual_override():
+            self._turn_off_due_to_manual_override()
+
+    def _turn_off_due_to_manual_override(self) -> ControlDecision:
+        """Turn off smart climate mode without altering AC or recuperator state."""
+        _LOGGER.info(
+            "Room Climate (%s): manual change detected on dependent device, turning off smart climate",
+            self.room_name,
+        )
+        self.active = False
+        self.manual_override = True
+        self.engine_state.integral_offset = 0.0
+        self.engine_state.active_thermal_mode = None
+        self.engine_state.last_ac_mode = None
+        self.engine_state.last_ac_temp = None
+        self.engine_state.last_fan_pct = None
+        self.engine_state.last_fan_preset = None
+        decision = ControlDecision(
+            status=STATUS_MANUAL_OVERRIDE,
+            ac_hvac_mode=MODE_OFF,
+            ac_target_temp=None,
+            ac_fan_mode=None,
+            fan_percentage=0,
+            required_flow_m3h=0.0,
+            min_fan_pct=0,
+            free_cooling_available=False,
+            error_c=None,
+            reason="Turned off due to manual change on AC or recuperator",
+        )
+        self.async_set_updated_data(decision)
+        return decision
 
     def _read_float(self, entity_id: str | None) -> float | None:
         if not entity_id:
@@ -226,6 +294,8 @@ class RoomClimateCoordinator(DataUpdateCoordinator[ControlDecision]):
             return False
         if not self.active or self.hvac_mode == MODE_OFF:
             return False
+        if self._applying_commands or (time.monotonic() - self._last_command_ts < 5.0):
+            return False
         if self.engine_state.last_ac_mode is None or self.engine_state.needs_device_resync:
             return False
 
@@ -242,16 +312,33 @@ class RoomClimateCoordinator(DataUpdateCoordinator[ControlDecision]):
             self.engine_state.needs_device_resync = True
             return False
 
-        if ac_state and ac_state.state != self.engine_state.last_ac_mode:
-            return True
-
-        if fan_state:
-            cur_pct = int(fan_state.attributes.get("percentage") or 0)
-            if (
-                self.engine_state.last_fan_pct is not None
-                and abs(cur_pct - self.engine_state.last_fan_pct) > 10
-            ):
+        if ac_state:
+            if ac_state.state != self.engine_state.last_ac_mode:
                 return True
+            if (
+                self.engine_state.last_ac_mode in (MODE_COOL, MODE_HEAT)
+                and self.engine_state.last_ac_temp is not None
+            ):
+                cur_temp = ac_state.attributes.get("temperature")
+                if cur_temp is not None:
+                    try:
+                        if abs(float(cur_temp) - self.engine_state.last_ac_temp) >= 0.5:
+                            return True
+                    except (ValueError, TypeError):
+                        pass
+
+        if fan_state and self.engine_state.last_fan_pct is not None:
+            expected_on = self.engine_state.last_fan_pct > 0
+            is_on = fan_state.state == STATE_ON
+            if expected_on != is_on:
+                return True
+            cur_pct = int(fan_state.attributes.get("percentage") or 0)
+            if abs(cur_pct - self.engine_state.last_fan_pct) > 10:
+                return True
+            if is_on and self.engine_state.last_fan_preset is not None:
+                cur_preset = fan_state.attributes.get("preset_mode")
+                if cur_preset is not None and cur_preset != self.engine_state.last_fan_preset:
+                    return True
         return False
 
     async def _apply_decision(self, decision: ControlDecision) -> None:
@@ -259,90 +346,103 @@ class RoomClimateCoordinator(DataUpdateCoordinator[ControlDecision]):
         fan_entity = self._cfg(CONF_FAN_ENTITY)
 
         force_resync = self.engine_state.needs_device_resync
+        desired_preset: str | None = None
+        sent_any_command = False
+        self._applying_commands = True
+        try:
+            # Apply AC commands on change or forced power-recovery resync
+            ac_state = self.hass.states.get(ac_entity) if ac_entity else None
+            if ac_entity and ac_state and ac_state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+                cur_mode = ac_state.state
+                cur_temp = ac_state.attributes.get("temperature")
+                cur_fan = ac_state.attributes.get("fan_mode")
+                supported_fans = ac_state.attributes.get("fan_modes") or []
 
-        # Apply AC commands on change or forced power-recovery resync
-        ac_state = self.hass.states.get(ac_entity) if ac_entity else None
-        if ac_entity and ac_state and ac_state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
-            cur_mode = ac_state.state
-            cur_temp = ac_state.attributes.get("temperature")
-            cur_fan = ac_state.attributes.get("fan_mode")
-            supported_fans = ac_state.attributes.get("fan_modes") or []
-
-            if force_resync or cur_mode != decision.ac_hvac_mode:
-                await self.hass.services.async_call(
-                    "climate",
-                    "set_hvac_mode",
-                    {"entity_id": ac_entity, "hvac_mode": decision.ac_hvac_mode},
-                    blocking=True,
-                )
-
-            if (
-                decision.ac_hvac_mode in (MODE_COOL, MODE_HEAT)
-                and decision.ac_target_temp is not None
-                and (force_resync or cur_temp != decision.ac_target_temp)
-            ):
-                await self.hass.services.async_call(
-                    "climate",
-                    "set_temperature",
-                    {"entity_id": ac_entity, "temperature": decision.ac_target_temp},
-                    blocking=True,
-                )
-
-            if (
-                decision.ac_fan_mode
-                and decision.ac_hvac_mode != MODE_OFF
-                and decision.ac_fan_mode in supported_fans
-                and (force_resync or cur_fan != decision.ac_fan_mode)
-            ):
-                await self.hass.services.async_call(
-                    "climate",
-                    "set_fan_mode",
-                    {"entity_id": ac_entity, "fan_mode": decision.ac_fan_mode},
-                    blocking=True,
-                )
-
-        # Apply recuperator fan commands on change or forced power-recovery resync
-        fan_state = self.hass.states.get(fan_entity) if fan_entity else None
-        if fan_entity and fan_state and fan_state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
-            cur_pct = int(fan_state.attributes.get("percentage") or 0)
-            if decision.fan_percentage <= 0:
-                if force_resync or fan_state.state == STATE_ON:
+                if force_resync or cur_mode != decision.ac_hvac_mode:
+                    sent_any_command = True
                     await self.hass.services.async_call(
-                        "fan",
-                        "turn_off",
-                        {"entity_id": fan_entity},
+                        "climate",
+                        "set_hvac_mode",
+                        {"entity_id": ac_entity, "hvac_mode": decision.ac_hvac_mode},
                         blocking=True,
                     )
-            else:
+
                 if (
-                    force_resync
-                    or abs(cur_pct - decision.fan_percentage) >= 5
-                    or fan_state.state != STATE_ON
+                    decision.ac_hvac_mode in (MODE_COOL, MODE_HEAT)
+                    and decision.ac_target_temp is not None
+                    and (force_resync or cur_temp != decision.ac_target_temp)
                 ):
+                    sent_any_command = True
                     await self.hass.services.async_call(
-                        "fan",
-                        "set_percentage",
-                        {"entity_id": fan_entity, "percentage": decision.fan_percentage},
+                        "climate",
+                        "set_temperature",
+                        {"entity_id": ac_entity, "temperature": decision.ac_target_temp},
                         blocking=True,
                     )
 
-                # Enforce configured recuperator mode (e.g., Ventoxx "intake" vs "recuperation")
-                supported_presets = fan_state.attributes.get("preset_modes") or []
-                cur_preset = fan_state.attributes.get("preset_mode")
-                configured_mode = str(self._cfg(CONF_FAN_MODE, DEFAULT_FAN_MODE))
-                candidates = (
-                    ("intake", "supply", "supply_only")
-                    if configured_mode == FAN_MODE_SUPPLY
-                    else ("recuperation", "reverse", "heat_recovery")
-                )
-                desired_preset = next((p for p in candidates if p in supported_presets), None)
-                if desired_preset and (force_resync or cur_preset != desired_preset):
+                if (
+                    decision.ac_fan_mode
+                    and decision.ac_hvac_mode != MODE_OFF
+                    and decision.ac_fan_mode in supported_fans
+                    and (force_resync or cur_fan != decision.ac_fan_mode)
+                ):
+                    sent_any_command = True
                     await self.hass.services.async_call(
-                        "fan",
-                        "set_preset_mode",
-                        {"entity_id": fan_entity, "preset_mode": desired_preset},
+                        "climate",
+                        "set_fan_mode",
+                        {"entity_id": ac_entity, "fan_mode": decision.ac_fan_mode},
                         blocking=True,
                     )
+
+            # Apply recuperator fan commands on change or forced power-recovery resync
+            fan_state = self.hass.states.get(fan_entity) if fan_entity else None
+            if fan_entity and fan_state and fan_state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+                cur_pct = int(fan_state.attributes.get("percentage") or 0)
+                if decision.fan_percentage <= 0:
+                    if force_resync or fan_state.state == STATE_ON:
+                        sent_any_command = True
+                        await self.hass.services.async_call(
+                            "fan",
+                            "turn_off",
+                            {"entity_id": fan_entity},
+                            blocking=True,
+                        )
+                else:
+                    if (
+                        force_resync
+                        or abs(cur_pct - decision.fan_percentage) >= 5
+                        or fan_state.state != STATE_ON
+                    ):
+                        sent_any_command = True
+                        await self.hass.services.async_call(
+                            "fan",
+                            "set_percentage",
+                            {"entity_id": fan_entity, "percentage": decision.fan_percentage},
+                            blocking=True,
+                        )
+
+                    # Enforce configured recuperator mode (e.g., Ventoxx "intake" vs "recuperation")
+                    supported_presets = fan_state.attributes.get("preset_modes") or []
+                    cur_preset = fan_state.attributes.get("preset_mode")
+                    configured_mode = str(self._cfg(CONF_FAN_MODE, DEFAULT_FAN_MODE))
+                    candidates = (
+                        ("intake", "supply", "supply_only")
+                        if configured_mode == FAN_MODE_SUPPLY
+                        else ("recuperation", "reverse", "heat_recovery")
+                    )
+                    desired_preset = next((p for p in candidates if p in supported_presets), None)
+                    if desired_preset and (force_resync or cur_preset != desired_preset):
+                        sent_any_command = True
+                        await self.hass.services.async_call(
+                            "fan",
+                            "set_preset_mode",
+                            {"entity_id": fan_entity, "preset_mode": desired_preset},
+                            blocking=True,
+                        )
+        finally:
+            if sent_any_command:
+                self._last_command_ts = time.monotonic()
+            self._applying_commands = False
 
         if force_resync and decision.status != "paused_power":
             self.engine_state.needs_device_resync = False
@@ -350,39 +450,29 @@ class RoomClimateCoordinator(DataUpdateCoordinator[ControlDecision]):
         self.engine_state.last_ac_mode = decision.ac_hvac_mode
         self.engine_state.last_ac_temp = decision.ac_target_temp
         self.engine_state.last_fan_pct = decision.fan_percentage
+        self.engine_state.last_fan_preset = desired_preset if decision.fan_percentage > 0 else None
 
     async def _async_update_data(self) -> ControlDecision:
         cfg = self._build_config()
+
+        if self.manual_override and not self.active:
+            return ControlDecision(
+                status=STATUS_MANUAL_OVERRIDE,
+                ac_hvac_mode=MODE_OFF,
+                ac_target_temp=None,
+                ac_fan_mode=None,
+                fan_percentage=0,
+                required_flow_m3h=0.0,
+                min_fan_pct=0,
+                free_cooling_available=False,
+                error_c=None,
+                reason="Turned off due to manual change on AC or recuperator",
+            )
+
         effective_mode = self.hvac_mode if self.active else MODE_OFF
 
-        if self.manual_override and effective_mode != MODE_OFF:
-            return ControlDecision(
-                status=STATUS_MANUAL_OVERRIDE,
-                ac_hvac_mode=MODE_OFF,
-                ac_target_temp=None,
-                ac_fan_mode=None,
-                fan_percentage=0,
-                required_flow_m3h=0.0,
-                min_fan_pct=0,
-                free_cooling_available=False,
-                error_c=None,
-                reason="Paused due to manual device override",
-            )
-
         if self._check_manual_override():
-            self.manual_override = True
-            return ControlDecision(
-                status=STATUS_MANUAL_OVERRIDE,
-                ac_hvac_mode=MODE_OFF,
-                ac_target_temp=None,
-                ac_fan_mode=None,
-                fan_percentage=0,
-                required_flow_m3h=0.0,
-                min_fan_pct=0,
-                free_cooling_available=False,
-                error_c=None,
-                reason="Manual change detected on AC or recuperator",
-            )
+            return self._turn_off_due_to_manual_override()
 
         ac_state = self.hass.states.get(self._cfg(CONF_AC_ENTITY))
         ac_min = float(ac_state.attributes.get("min_temp", 16.0)) if ac_state else 16.0
@@ -421,7 +511,9 @@ class RoomClimateCoordinator(DataUpdateCoordinator[ControlDecision]):
             self.hvac_mode = self.last_active_mode
         if not active:
             self.engine_state.last_ac_mode = None
+            self.engine_state.last_ac_temp = None
             self.engine_state.last_fan_pct = None
+            self.engine_state.last_fan_preset = None
         await self.async_request_refresh()
 
     async def async_set_hvac_mode(self, mode: str) -> None:

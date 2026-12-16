@@ -5,6 +5,12 @@ All notable changes to **Room Climate Controller** will be documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-16
+
+### Changed
+- When a dependent device (AC or recuperator) is changed manually (mode, AC target temperature, fan on/off, speed > 10%, or recuperator preset mode), Smart Climate immediately turns itself **OFF** (`active = False`, `climate` mode `off`, status `manual_override`) without reverting or turning off the user's manual device settings.
+- Added real-time state listeners on the AC and recuperator entities with a 5-second self-command guard window and protection against false triggers during power outages or `unavailable` recoveries.
+
 ## [1.1.2] - 2026-12-06
 
 ### Fixed

@@ -64,7 +64,7 @@
           "night_max_fan_pct": "Night max recuperator speed (%)",
           "night_ac_fan_mode": "Night AC fan mode",
           "day_ac_fan_mode": "Day AC fan mode",
-          "manual_override_pauses": "Pause automation on manual device change"
+          "manual_override_pauses": "Turn off smart climate on manual device change"
         }
       }
     }

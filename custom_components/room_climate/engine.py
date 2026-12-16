@@ -108,6 +108,7 @@ class ControllerState:
     last_ac_mode: str | None = None
     last_ac_temp: float | None = None
     last_fan_pct: int | None = None
+    last_fan_preset: str | None = None
 
 
 @dataclass(slots=True)
