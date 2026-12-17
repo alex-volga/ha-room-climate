@@ -1,0 +1,164 @@
+"""Unit tests for manual override detection in RoomClimateCoordinator."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+import types
+import unittest
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1] / "custom_components" / "room_climate"
+
+
+def _load_coordinator_module():
+    # Stub minimal homeassistant modules
+    ha = types.ModuleType("homeassistant")
+    sys.modules.setdefault("homeassistant", ha)
+
+    ce = types.ModuleType("homeassistant.config_entries")
+    ce.ConfigEntry = object
+    sys.modules["homeassistant.config_entries"] = ce
+
+    hc = types.ModuleType("homeassistant.const")
+    hc.STATE_ON = "on"
+    hc.STATE_UNAVAILABLE = "unavailable"
+    hc.STATE_UNKNOWN = "unknown"
+    sys.modules["homeassistant.const"] = hc
+
+    core = types.ModuleType("homeassistant.core")
+    core.Event = object
+    core.HomeAssistant = object
+    core.callback = lambda fn: fn
+    sys.modules["homeassistant.core"] = core
+
+    helpers = types.ModuleType("homeassistant.helpers")
+    sys.modules["homeassistant.helpers"] = helpers
+
+    ev = types.ModuleType("homeassistant.helpers.event")
+    ev.async_track_state_change_event = lambda hass, entities, cb: (lambda: None)
+    sys.modules["homeassistant.helpers.event"] = ev
+
+    uc = types.ModuleType("homeassistant.helpers.update_coordinator")
+
+    class _FakeDUC:
+        def __class_getitem__(cls, _item):
+            return cls
+
+        def __init__(self, hass, logger, name, update_interval):
+            self.hass = hass
+            self.data = None
+
+        def async_set_updated_data(self, data):
+            self.data = data
+
+        async def async_request_refresh(self):
+            pass
+
+    uc.DataUpdateCoordinator = _FakeDUC
+    sys.modules["homeassistant.helpers.update_coordinator"] = uc
+
+    pkg = types.ModuleType("room_climate")
+    pkg.__path__ = [str(ROOT)]
+    sys.modules["room_climate"] = pkg
+
+    for name in ("const", "engine", "coordinator"):
+        spec = importlib.util.spec_from_file_location(f"room_climate.{name}", ROOT / f"{name}.py")
+        mod = importlib.util.module_from_spec(spec)
+        assert spec and spec.loader
+        sys.modules[f"room_climate.{name}"] = mod
+        spec.loader.exec_module(mod)
+
+    return sys.modules["room_climate.coordinator"]
+
+
+@dataclass
+class _FakeState:
+    state: str
+    attributes: dict[str, Any]
+
+
+class _FakeStates:
+    def __init__(self, mapping: dict[str, _FakeState]) -> None:
+        self._map = mapping
+
+    def get(self, entity_id: str | None) -> _FakeState | None:
+        return self._map.get(entity_id or "")
+
+
+class _FakeHass:
+    def __init__(self, states: dict[str, _FakeState]) -> None:
+        self.states = _FakeStates(states)
+
+    def async_create_task(self, coro):
+        coro.close()
+
+
+@dataclass
+class _FakeEntry:
+    entry_id: str
+    data: dict[str, Any]
+    options: dict[str, Any]
+
+
+class TestManualOverride(unittest.TestCase):
+    def setUp(self) -> None:
+        self.coord_mod = _load_coordinator_module()
+        self.entry = _FakeEntry(
+            entry_id="test_entry",
+            data={
+                "room_name": "Спальня",
+                "ac_entity": "climate.ch7",
+                "fan_entity": "fan.ventoxx_harmony_fan",
+                "fan_mode": "supply_only",
+            },
+            options={"manual_override_pauses": True},
+        )
+        self.states: dict[str, _FakeState] = {
+            "climate.ch7": _FakeState("unavailable", {}),
+            "fan.ventoxx_harmony_fan": _FakeState(
+                "on",
+                {
+                    "percentage": 66,
+                    "percentage_step": 100 / 3,
+                    "preset_mode": "intake",
+                    "preset_modes": ["recuperation", "intake", "exhaust"],
+                },
+            ),
+        }
+        self.hass = _FakeHass(self.states)
+        self.coord = self.coord_mod.RoomClimateCoordinator(self.hass, self.entry)
+        self.coord.active = True
+        self.coord.engine_state.last_ac_mode = "cool"
+        self.coord.engine_state.last_fan_pct = 63
+        self.coord.engine_state.last_fan_preset = "intake"
+        self.coord._last_ac_command_ts = 0.0
+        self.coord._last_fan_command_ts = 0.0
+
+    def test_no_false_positive_with_discrete_ventoxx_speed_and_unavailable_ac(self) -> None:
+        self.assertFalse(self.coord._check_manual_override())
+
+    def test_manual_preset_change_detected_even_when_ac_unavailable(self) -> None:
+        self.states["fan.ventoxx_harmony_fan"].attributes["preset_mode"] = "recuperation"
+        self.assertTrue(self.coord._check_manual_override())
+
+    def test_manual_speed_change_detected_even_when_ac_unavailable(self) -> None:
+        self.states["fan.ventoxx_harmony_fan"].attributes["percentage"] = 33
+        self.assertTrue(self.coord._check_manual_override())
+
+    def test_manual_fan_turn_off_detected_even_when_ac_unavailable(self) -> None:
+        self.states["fan.ventoxx_harmony_fan"].state = "off"
+        self.assertTrue(self.coord._check_manual_override())
+
+    def test_turn_off_due_to_manual_override_disables_active(self) -> None:
+        self.states["fan.ventoxx_harmony_fan"].attributes["preset_mode"] = "exhaust"
+        self.coord._turn_off_due_to_manual_override()
+        self.assertFalse(self.coord.active)
+        self.assertTrue(self.coord.manual_override)
+        self.assertEqual(self.coord.data.status, "manual_override")
+
+
+if __name__ == "__main__":
+    unittest.main()

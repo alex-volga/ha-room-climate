@@ -5,6 +5,13 @@ All notable changes to **Room Climate Controller** will be documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-12-17
+
+### Fixed
+- Fixed manual override detection being disabled when one of the two dependent devices is `unavailable` (e.g., when AC `CH7` is offline, manual changes to the Ventoxx recuperator preset mode/speed now immediately turn off Smart Climate).
+- Tracked `unavailable` recovery, resync flags, and 4-second self-command guard windows independently per device (AC vs recuperator).
+- Snapped expected recuperator percentage using `percentage_step` (e.g., 3-speed Ventoxx `33% / 66% / 100%`) so discrete speed rounding does not cause false overrides while real speed changes are reliably caught.
+
 ## [1.2.0] - 2026-12-16
 
 ### Changed
