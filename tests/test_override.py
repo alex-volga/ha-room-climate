@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import sys
 import types
@@ -40,6 +41,26 @@ def _load_coordinator_module():
     ev = types.ModuleType("homeassistant.helpers.event")
     ev.async_track_state_change_event = lambda hass, entities, cb: (lambda: None)
     sys.modules["homeassistant.helpers.event"] = ev
+
+    st = types.ModuleType("homeassistant.helpers.storage")
+    _shared_store: dict[str, Any] = {}
+
+    class _FakeStore:
+        def __class_getitem__(cls, _item):
+            return cls
+
+        def __init__(self, hass, version, key):
+            self._key = key
+
+        async def async_load(self):
+            return _shared_store.get(self._key)
+
+        async def async_save(self, data):
+            _shared_store[self._key] = dict(data)
+
+    st.Store = _FakeStore
+    st._shared_store = _shared_store
+    sys.modules["homeassistant.helpers.storage"] = st
 
     uc = types.ModuleType("homeassistant.helpers.update_coordinator")
 
@@ -158,6 +179,27 @@ class TestManualOverride(unittest.TestCase):
         self.assertFalse(self.coord.active)
         self.assertTrue(self.coord.manual_override)
         self.assertEqual(self.coord.data.status, "manual_override")
+
+    def test_state_persists_across_restart(self) -> None:
+        async def _run():
+            # Change target temp to 21.5 and turn off smart climate
+            await self.coord.async_set_target_temp(21.5)
+            await self.coord.async_set_occupants(2)
+            await self.coord.async_set_active(False)
+
+            # Simulate HA restart with a fresh coordinator instance
+            fresh = self.coord_mod.RoomClimateCoordinator(self.hass, self.entry)
+            await fresh.async_load_state()
+            self.assertFalse(fresh.active)
+            self.assertEqual(fresh.target_temp, 21.5)
+            self.assertEqual(fresh.occupants, 2)
+
+            # Turning it back on keeps 21.5 (does not reset to 24.0)
+            await fresh.async_set_active(True)
+            self.assertTrue(fresh.active)
+            self.assertEqual(fresh.target_temp, 21.5)
+
+        asyncio.run(_run())
 
 
 if __name__ == "__main__":

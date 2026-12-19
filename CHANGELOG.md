@@ -5,6 +5,13 @@ All notable changes to **Room Climate Controller** will be documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.2] - 2026-12-19
+
+### Fixed
+- Persisted runtime state (`active`, `hvac_mode`, `last_active_mode`, `target_temp`, `occupants`, `night_mode_override`, `manual_override`) via Home Assistant `Store` and restored it before the first refresh on startup.
+- Fixed Smart Climate automatically turning ON after a Home Assistant restart or options reload when it was OFF previously (default initial state is now OFF until enabled, and OFF state on startup does not send stray turn-off commands to AC/recuperator).
+- Fixed target temperature resetting back to the initial setup value (e.g. `24°C`) after restart or re-enabling.
+
 ## [1.2.1] - 2026-12-17
 
 ### Fixed

@@ -12,6 +12,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .const import (
@@ -108,13 +109,17 @@ class RoomClimateCoordinator(DataUpdateCoordinator[ControlDecision]):
         self.engine = RoomClimateEngine()
         self.engine_state = ControllerState()
 
-        self.active: bool = True
+        self.active: bool = False
         self.hvac_mode: str = MODE_HEAT_COOL
         self.last_active_mode: str = MODE_HEAT_COOL
         self.target_temp: float = float(self._cfg(CONF_TARGET_TEMP, DEFAULT_TARGET_TEMP))
         self.occupants: int = int(self._cfg(CONF_OCCUPANTS, DEFAULT_OCCUPANTS))
         self.night_mode_override: bool | None = None
         self.manual_override: bool = False
+        self._pending_turn_off: bool = False
+        self._store: Store[dict[str, Any]] = Store(
+            hass, 1, f"{DOMAIN}_{entry.entry_id}_state"
+        )
         self._ac_was_unavailable: bool = False
         self._fan_was_unavailable: bool = False
         self._needs_ac_resync: bool = False
@@ -165,6 +170,47 @@ class RoomClimateCoordinator(DataUpdateCoordinator[ControlDecision]):
         if key in self.entry.options:
             return self.entry.options[key]
         return self.entry.data.get(key, default)
+
+    async def async_load_state(self) -> None:
+        """Restore persisted runtime state before first refresh."""
+        data = await self._store.async_load()
+        if not isinstance(data, dict):
+            return
+        if "active" in data:
+            self.active = bool(data["active"])
+        if data.get("hvac_mode") in (MODE_OFF, MODE_HEAT_COOL, MODE_COOL, MODE_HEAT):
+            self.hvac_mode = str(data["hvac_mode"])
+        if data.get("last_active_mode") in (MODE_HEAT_COOL, MODE_COOL, MODE_HEAT):
+            self.last_active_mode = str(data["last_active_mode"])
+        if "target_temp" in data:
+            try:
+                self.target_temp = round(max(15.0, min(30.0, float(data["target_temp"]))), 1)
+            except (ValueError, TypeError):
+                pass
+        if "occupants" in data:
+            try:
+                self.occupants = max(0, min(10, int(data["occupants"])))
+            except (ValueError, TypeError):
+                pass
+        if "night_mode_override" in data:
+            val = data["night_mode_override"]
+            self.night_mode_override = bool(val) if val is not None else None
+        if "manual_override" in data:
+            self.manual_override = bool(data["manual_override"])
+
+    async def async_save_state(self) -> None:
+        """Persist runtime state so it survives HA restarts and option reloads."""
+        await self._store.async_save(
+            {
+                "active": self.active,
+                "hvac_mode": self.hvac_mode,
+                "last_active_mode": self.last_active_mode,
+                "target_temp": self.target_temp,
+                "occupants": self.occupants,
+                "night_mode_override": self.night_mode_override,
+                "manual_override": self.manual_override,
+            }
+        )
 
     @callback
     def async_cleanup(self) -> None:
@@ -243,6 +289,7 @@ class RoomClimateCoordinator(DataUpdateCoordinator[ControlDecision]):
             reason="Turned off due to manual change on AC or recuperator",
         )
         self.async_set_updated_data(decision)
+        self.hass.async_create_task(self.async_save_state())
         return decision
 
     def _read_float(self, entity_id: str | None) -> float | None:
@@ -513,9 +560,40 @@ class RoomClimateCoordinator(DataUpdateCoordinator[ControlDecision]):
     async def _async_update_data(self) -> ControlDecision:
         cfg = self._build_config()
 
-        if self.manual_override and not self.active:
+        if not self.active:
+            if self._pending_turn_off:
+                self._pending_turn_off = False
+                decision = ControlDecision(
+                    status=STATUS_OFF,
+                    ac_hvac_mode=MODE_OFF,
+                    ac_target_temp=None,
+                    ac_fan_mode=None,
+                    fan_percentage=0,
+                    required_flow_m3h=0.0,
+                    min_fan_pct=0,
+                    free_cooling_available=False,
+                    error_c=None,
+                    reason="Mode is turned off",
+                )
+                await self._apply_decision(decision)
+                return decision
+
+            if self.manual_override:
+                return ControlDecision(
+                    status=STATUS_MANUAL_OVERRIDE,
+                    ac_hvac_mode=MODE_OFF,
+                    ac_target_temp=None,
+                    ac_fan_mode=None,
+                    fan_percentage=0,
+                    required_flow_m3h=0.0,
+                    min_fan_pct=0,
+                    free_cooling_available=False,
+                    error_c=None,
+                    reason="Turned off due to manual change on AC or recuperator",
+                )
+
             return ControlDecision(
-                status=STATUS_MANUAL_OVERRIDE,
+                status=STATUS_OFF,
                 ac_hvac_mode=MODE_OFF,
                 ac_target_temp=None,
                 ac_fan_mode=None,
@@ -524,10 +602,10 @@ class RoomClimateCoordinator(DataUpdateCoordinator[ControlDecision]):
                 min_fan_pct=0,
                 free_cooling_available=False,
                 error_c=None,
-                reason="Turned off due to manual change on AC or recuperator",
+                reason="Mode is turned off",
             )
 
-        effective_mode = self.hvac_mode if self.active else MODE_OFF
+        effective_mode = self.hvac_mode
 
         if self._check_manual_override():
             return self._turn_off_due_to_manual_override()
@@ -563,29 +641,43 @@ class RoomClimateCoordinator(DataUpdateCoordinator[ControlDecision]):
         return decision
 
     async def async_set_active(self, active: bool) -> None:
+        was_active = self.active
         self.active = active
         self.manual_override = False
-        if active and self.hvac_mode == MODE_OFF:
-            self.hvac_mode = self.last_active_mode
-        if not active:
+        if active:
+            self._pending_turn_off = False
+            if self.hvac_mode == MODE_OFF:
+                self.hvac_mode = self.last_active_mode
+        else:
+            self._pending_turn_off = was_active
             self.engine_state.last_ac_mode = None
             self.engine_state.last_ac_temp = None
             self.engine_state.last_fan_pct = None
             self.engine_state.last_fan_preset = None
+        await self.async_save_state()
         await self.async_request_refresh()
 
     async def async_set_hvac_mode(self, mode: str) -> None:
+        was_active = self.active
         self.manual_override = False
         if mode == MODE_OFF:
             self.active = False
+            self._pending_turn_off = was_active
+            self.engine_state.last_ac_mode = None
+            self.engine_state.last_ac_temp = None
+            self.engine_state.last_fan_pct = None
+            self.engine_state.last_fan_preset = None
         else:
             self.active = True
+            self._pending_turn_off = False
             self.hvac_mode = mode
             self.last_active_mode = mode
+        await self.async_save_state()
         await self.async_request_refresh()
 
     async def async_set_target_temp(self, temp: float) -> None:
         self.target_temp = round(max(15.0, min(30.0, temp)), 1)
+        await self.async_save_state()
         await self.async_request_refresh()
 
     async def async_step_temp(self, direction: int) -> None:
@@ -593,8 +685,10 @@ class RoomClimateCoordinator(DataUpdateCoordinator[ControlDecision]):
 
     async def async_set_occupants(self, count: int) -> None:
         self.occupants = max(0, min(10, int(count)))
+        await self.async_save_state()
         await self.async_request_refresh()
 
     async def async_set_night_mode(self, enabled: bool | None) -> None:
         self.night_mode_override = enabled
+        await self.async_save_state()
         await self.async_request_refresh()
