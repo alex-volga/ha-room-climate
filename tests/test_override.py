@@ -99,6 +99,7 @@ def _load_coordinator_module():
 class _FakeState:
     state: str
     attributes: dict[str, Any]
+    entity_id: str = ""
 
 
 class _FakeStates:
@@ -107,6 +108,14 @@ class _FakeStates:
 
     def get(self, entity_id: str | None) -> _FakeState | None:
         return self._map.get(entity_id or "")
+
+    def async_all(self, domain: str | None = None):
+        result = []
+        for eid, st in self._map.items():
+            if domain is None or eid.startswith(f"{domain}."):
+                st.entity_id = eid
+                result.append(st)
+        return result
 
 
 class _FakeHass:
@@ -200,6 +209,29 @@ class TestManualOverride(unittest.TestCase):
             self.assertEqual(fresh.target_temp, 21.5)
 
         asyncio.run(_run())
+
+    def test_outdoor_fallback_to_weather_forecast(self) -> None:
+        self.entry.data["outdoor_temp_sensor"] = "sensor.outdoor_t"
+        self.entry.data["outdoor_humidity_sensor"] = "sensor.outdoor_h"
+        self.states["sensor.outdoor_t"] = _FakeState("unavailable", {})
+        self.states["sensor.outdoor_h"] = _FakeState("unavailable", {})
+        self.states["weather.forecast_home"] = _FakeState(
+            "cloudy", {"temperature": 14.5, "humidity": 68}
+        )
+
+        # Auto-fallback to first available weather.* entity when outdoor sensor is unavailable
+        t, h, src = self.coord._read_outdoor_climate()
+        self.assertEqual(t, 14.5)
+        self.assertEqual(h, 68.0)
+        self.assertIn("weather", src)
+
+        # When outdoor sensor recovers, sensor takes priority over weather
+        self.states["sensor.outdoor_t"] = _FakeState("16.2", {})
+        self.states["sensor.outdoor_h"] = _FakeState("55", {})
+        t2, h2, src2 = self.coord._read_outdoor_climate()
+        self.assertEqual(t2, 16.2)
+        self.assertEqual(h2, 55.0)
+        self.assertEqual(src2, "sensor")
 
 
 if __name__ == "__main__":

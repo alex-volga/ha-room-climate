@@ -22,6 +22,7 @@
           "co2_sensor": "CO2 sensor (optional)",
           "outdoor_temp_sensor": "Outdoor temperature sensor",
           "outdoor_humidity_sensor": "Outdoor humidity sensor",
+          "weather_entity": "Weather forecast fallback (optional)",
           "power_sensor": "Grid power sensor (optional, e.g. binary_sensor.grid_power_status)"
         }
       },
@@ -47,6 +48,7 @@
         "data": {
           "door_sensor": "Door contact sensor",
           "co2_sensor": "CO2 sensor",
+          "weather_entity": "Weather forecast fallback",
           "power_sensor": "Grid power sensor",
           "power_restore_delay": "Power restore stabilization delay (s)",
           "room_volume": "Room volume (m³)",

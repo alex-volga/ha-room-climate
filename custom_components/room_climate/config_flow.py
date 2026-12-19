@@ -42,6 +42,7 @@ from .const import (
     CONF_TARGET_TEMP,
     CONF_TEMP_SENSOR,
     CONF_TEMP_STEP,
+    CONF_WEATHER_ENTITY,
     CONF_WINDOW_CLOSE_DELAY,
     CONF_WINDOW_OPEN_DELAY,
     CONF_WINDOW_SENSOR,
@@ -215,6 +216,7 @@ class RoomClimateConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 vol.Optional(CONF_CO2_SENSOR): _sensor_sel("carbon_dioxide", room_co2_ents),
                 vol.Required(CONF_OUTDOOR_TEMP_SENSOR): _sensor_sel("temperature"),
                 vol.Optional(CONF_OUTDOOR_HUMIDITY_SENSOR): _sensor_sel("humidity"),
+                vol.Optional(CONF_WEATHER_ENTITY): _entity_sel("weather"),
                 vol.Optional(CONF_POWER_SENSOR): _entity_sel("binary_sensor"),
             }
         )
@@ -302,6 +304,10 @@ class RoomClimateOptionsFlow(config_entries.OptionsFlow):
                     CONF_CO2_SENSOR,
                     description={"suggested_value": self._val(CONF_CO2_SENSOR, None)},
                 ): _sensor_sel("carbon_dioxide", room_co2_ents),
+                vol.Optional(
+                    CONF_WEATHER_ENTITY,
+                    description={"suggested_value": self._val(CONF_WEATHER_ENTITY, None)},
+                ): _entity_sel("weather"),
                 vol.Optional(
                     CONF_POWER_SENSOR,
                     description={"suggested_value": self._val(CONF_POWER_SENSOR, None)},

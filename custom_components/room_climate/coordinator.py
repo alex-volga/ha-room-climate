@@ -43,6 +43,7 @@ from .const import (
     CONF_TARGET_TEMP,
     CONF_TEMP_SENSOR,
     CONF_TEMP_STEP,
+    CONF_WEATHER_ENTITY,
     CONF_WINDOW_CLOSE_DELAY,
     CONF_WINDOW_OPEN_DELAY,
     CONF_WINDOW_SENSOR,
@@ -127,6 +128,7 @@ class RoomClimateCoordinator(DataUpdateCoordinator[ControlDecision]):
         self._applying_commands: bool = False
         self._last_ac_command_ts: float = 0.0
         self._last_fan_command_ts: float = 0.0
+        self.outdoor_source: str = "sensor"
 
         self._unsub_listeners: list[Any] = []
 
@@ -310,6 +312,48 @@ class RoomClimateCoordinator(DataUpdateCoordinator[ControlDecision]):
         if state is None:
             return False
         return state.state == STATE_ON
+
+    def _get_weather_state(self) -> Any | None:
+        """Return configured weather entity state, or first available weather.* entity."""
+        weather_entity = self._cfg(CONF_WEATHER_ENTITY)
+        if weather_entity:
+            st = self.hass.states.get(weather_entity)
+            if st is not None and st.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN, ""):
+                return st
+            return None
+        async_all = getattr(self.hass.states, "async_all", None)
+        if callable(async_all):
+            for st in async_all("weather"):
+                if st.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN, ""):
+                    return st
+        return None
+
+    def _read_outdoor_climate(self) -> tuple[float | None, float | None, str]:
+        """Read outdoor temp/humidity from sensor, falling back to weather entity."""
+        temp = self._read_float(self._cfg(CONF_OUTDOOR_TEMP_SENSOR))
+        hum = self._read_float(self._cfg(CONF_OUTDOOR_HUMIDITY_SENSOR))
+        source = "sensor" if temp is not None else "none"
+
+        if temp is None or hum is None:
+            weather_st = self._get_weather_state()
+            if weather_st is not None:
+                if temp is None:
+                    w_temp = weather_st.attributes.get("temperature")
+                    if w_temp is not None:
+                        try:
+                            temp = float(w_temp)
+                            source = f"weather ({weather_st.entity_id})" if hasattr(weather_st, "entity_id") else "weather"
+                        except (ValueError, TypeError):
+                            pass
+                if hum is None:
+                    w_hum = weather_st.attributes.get("humidity")
+                    if w_hum is not None:
+                        try:
+                            hum = float(w_hum)
+                        except (ValueError, TypeError):
+                            pass
+
+        return temp, hum, source
 
     @property
     def is_night_mode(self) -> bool:
@@ -616,11 +660,13 @@ class RoomClimateCoordinator(DataUpdateCoordinator[ControlDecision]):
         ac_step = float(ac_state.attributes.get("target_temp_step", 1.0)) if ac_state else 1.0
         ac_modes = ac_state.attributes.get("hvac_modes", []) if ac_state else []
 
+        outdoor_temp, outdoor_humidity, self.outdoor_source = self._read_outdoor_climate()
+
         inp = ClimateInput(
             room_temp=self._read_float(self._cfg(CONF_TEMP_SENSOR)),
             room_humidity=self._read_float(self._cfg(CONF_HUMIDITY_SENSOR)),
-            outdoor_temp=self._read_float(self._cfg(CONF_OUTDOOR_TEMP_SENSOR)),
-            outdoor_humidity=self._read_float(self._cfg(CONF_OUTDOOR_HUMIDITY_SENSOR)),
+            outdoor_temp=outdoor_temp,
+            outdoor_humidity=outdoor_humidity,
             window_open=self._read_bool(self._cfg(CONF_WINDOW_SENSOR)),
             door_open=self._read_bool(self._cfg(CONF_DOOR_SENSOR)),
             co2_ppm=self._read_float(self._cfg(CONF_CO2_SENSOR)),

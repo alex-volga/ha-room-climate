@@ -5,6 +5,13 @@ All notable changes to **Room Climate Controller** will be documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-19
+
+### Added
+- Automatic fallback to a Home Assistant `weather.*` entity (temperature & humidity) whenever the outdoor temperature/humidity sensor is `unavailable` or `unknown`.
+- Optional `weather_entity` selector in Config Flow and Options Flow (if left unset, automatically uses the first available `weather.*` entity in Home Assistant).
+- Added `outdoor_source` attribute (`sensor` / `weather (<entity_id>)` / `none`) to the diagnostic status sensor.
+
 ## [1.2.2] - 2026-12-19
 
 ### Fixed

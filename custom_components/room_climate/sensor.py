@@ -52,6 +52,7 @@ class RoomClimateStatusSensor(RoomClimateEntity, SensorEntity):
             "required_flow_m3h": d.required_flow_m3h,
             "min_fan_pct": d.min_fan_pct,
             "free_cooling_available": d.free_cooling_available,
+            "outdoor_source": self.coordinator.outdoor_source,
             "error_c": d.error_c,
             "integral_offset": round(self.coordinator.engine_state.integral_offset, 2),
         }
